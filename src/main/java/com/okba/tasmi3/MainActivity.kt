@@ -1,21 +1,28 @@
+
 package com.okba.tasmi3
 
 import android.app.Activity
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.Manifest
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.RecognitionListener
 import android.widget.*
 import android.graphics.Color
 import android.view.Gravity
-import android.view.ViewGroup
-import java.util.Locale
 
 class MainActivity : Activity() {
 
     private var recognizer: SpeechRecognizer? = null
     private lateinit var result: TextView
+    private var listening = false
+    private var finalText = ""
+
+    private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,57 +76,114 @@ class MainActivity : Activity() {
         }
         layout.addView(result)
 
-        val start = Button(this).apply {
+        layout.addView(Button(this).apply {
             text = "ابدأ التسميع"
             setOnClickListener { startListening() }
-        }
-        layout.addView(start)
+        })
 
-        val stop = Button(this).apply {
+        layout.addView(Button(this).apply {
             text = "إيقاف التسميع"
-            setOnClickListener {
-                recognizer?.stopListening()
-            }
-        }
-        layout.addView(stop)
+            setOnClickListener { stopListening() }
+        })
 
-        addText("نسخة أولية: التعرف على الصوت قيد التطوير", 14f)
+        addText("الاستماع المتواصل - نسخة تجريبية", 14f)
 
         setContentView(layout)
     }
 
     private fun startListening() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            result.text = "التعرف على الصوت غير متاح في هذا الجهاز"
+            result.text = "خدمة التعرف على الصوت غير متاحة"
             return
         }
 
-        recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                arrayOf(Manifest.permission.RECORD_AUDIO), 100
+            )
+            return
+        }
 
+        finalText = ""
+        listening = true
+        result.text = "استعد للقراءة..."
+
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            setupListener()
+        }
+
+        listenAgain()
+    }
+
+    private fun setupListener() {
         recognizer?.setRecognitionListener(object : RecognitionListener {
+
+            override fun onReadyForSpeech(params: Bundle?) {
+                result.text = if (finalText.isEmpty())
+                    "استمع الآن..."
+                else finalText + "\n\nاستمع الآن..."
+            }
+
             override fun onResults(bundle: Bundle?) {
+                if (!listening) return
+
                 val words = bundle?.getStringArrayList(
                     SpeechRecognizer.RESULTS_RECOGNITION
                 )
-                result.text = words?.firstOrNull() ?: "لم يتم التعرف على الكلام"
+
+                val recognized = words?.firstOrNull()
+
+                if (!recognized.isNullOrBlank()) {
+                    finalText = (finalText + " " + recognized).trim()
+                }
+
+                result.text = finalText.ifEmpty { "لم يتم التعرف على الكلام" }
+
+                listenAgain()
+            }
+
+            override fun onPartialResults(bundle: Bundle?) {
+                if (!listening) return
+
+                val words = bundle?.getStringArrayList(
+                    SpeechRecognizer.RESULTS_RECOGNITION
+                )
+
+                val partial = words?.firstOrNull()
+
+                if (!partial.isNullOrBlank()) {
+                    result.text = (finalText + " " + partial).trim()
+                }
             }
 
             override fun onError(error: Int) {
-                result.text = "تعذر التعرف على الصوت. حاول مجدداً."
-            }
+                if (!listening) return
 
-            override fun onReadyForSpeech(params: Bundle?) {
-                result.text = "استمع الآن..."
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    listening = false
+                    result.text = "يرجى السماح باستعمال الميكروفون"
+                    return
+                }
+
+                handler.postDelayed({
+                    if (listening) listenAgain()
+                }, 700)
             }
 
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
+    }
+
+    private fun listenAgain() {
+        if (!listening) return
+
+        handler.removeCallbacksAndMessages(null)
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
@@ -128,13 +192,48 @@ class MainActivity : Activity() {
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
 
-        recognizer?.startListening(intent)
+        try {
+            recognizer?.startListening(intent)
+        } catch (e: Exception) {
+            handler.postDelayed({
+                if (listening) listenAgain()
+            }, 1000)
+        }
+    }
+
+    private fun stopListening() {
+        listening = false
+        handler.removeCallbacksAndMessages(null)
+        recognizer?.cancel()
+        result.text = finalText.ifEmpty { "تم إيقاف التسميع" }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults
+        )
+
+        if (requestCode == 100 &&
+            grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startListening()
+        } else if (requestCode == 100) {
+            result.text = "يجب السماح باستعمال الميكروفون"
+        }
     }
 
     override fun onDestroy() {
+        listening = false
+        handler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
+        recognizer = null
         super.onDestroy()
     }
 }
